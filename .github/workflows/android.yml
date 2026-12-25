@@ -18,7 +18,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: ImAno177/PaperReader
-          ref: c7354c5ae1b9944651eec1a159117a0ee83573d8
+          ref: 7db674c7a6dee1c2112074881077f57b4af79397
           path: PaperReader
 
       - name: Set up JDK 21
@@ -31,7 +31,7 @@ jobs:
         uses: android-actions/setup-android@035682743ab223ec9c6169af09811dff8247e520
 
       - name: Install Android SDK
-        run: sdkmanager "platforms;android-37.0" "build-tools;36.1.0"
+        run: sdkmanager "platforms;android-37.1" "build-tools;36.1.0"
 
       - name: Build sample APK
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --console=plain

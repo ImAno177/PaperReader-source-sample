@@ -20,6 +20,7 @@ import dev.paperreader.extensions.api.SourceGetReadableDocumentRequest
 import dev.paperreader.extensions.api.SourceIdentifierType
 import dev.paperreader.extensions.api.SourcePaperRecord
 import dev.paperreader.extensions.api.SourcePaperResponse
+import dev.paperreader.extensions.api.SourceRelatedPapersRequest
 import dev.paperreader.extensions.api.SourceRole
 import dev.paperreader.extensions.api.SourceSearchPage
 import dev.paperreader.extensions.api.SourceSearchRequest
@@ -29,12 +30,10 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import java.time.LocalDate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.FutureTask
-import org.json.JSONArray
 import org.json.JSONObject
 
 /** Minimal real-network example: Crossref is used only for exact DOI metadata lookup. */
@@ -82,6 +81,18 @@ class CrossrefSampleSourceService : Service() {
             )
         }
 
+        override fun getRelatedPapers(requestBundle: Bundle, callback: IPaperSourceCallback) {
+            requirePaperReaderCaller()
+            val request = decode(callback) { SourceRelatedPapersRequest.fromBundle(requestBundle) } ?: return
+            callback.onFailure(
+                ExtensionFailure(
+                    request.requestId,
+                    ExtensionFailureCode.UNAVAILABLE,
+                    "Crossref sample does not provide a citation graph",
+                ).toBundle(),
+            )
+        }
+
         override fun cancel(requestId: String) {
             requirePaperReaderCaller()
             connections.remove(requestId)?.disconnect()
@@ -106,19 +117,7 @@ class CrossrefSampleSourceService : Service() {
         } catch (_: NotFoundException) {
             return null
         }
-        val returnedDoi = normalizeDoi(message.optString("DOI")) ?: return null
-        require(returnedDoi == doi) { "Crossref returned a different DOI" }
-        return SourcePaperRecord(
-            providerRecordId = returnedDoi,
-            title = message.optJSONArray("title").firstString()?.take(PaperExtensionContract.MAX_TITLE_CHARACTERS)
-                ?: error("Crossref record has no title"),
-            authors = message.optJSONArray("author").authors().take(PaperExtensionContract.MAX_AUTHORS),
-            subjects = message.optJSONArray("subject").strings().take(PaperExtensionContract.MAX_SUBJECTS).toSet(),
-            doi = returnedDoi,
-            citationCount = message.optInt("is-referenced-by-count", -1).takeIf { it >= 0 },
-            publishedDate = message.dateParts("published-print") ?: message.dateParts("published-online")
-                ?: message.dateParts("issued"),
-        )
+        return parseCrossrefWork(message, doi)
     }
 
     private fun fetchJson(requestId: String, url: String): JSONObject {
@@ -211,39 +210,6 @@ class CrossrefSampleSourceService : Service() {
         ) { "PaperReader signer is not trusted" }
     }
 
-    private fun JSONObject.dateParts(key: String): String? {
-        val parts = optJSONObject(key)?.optJSONArray("date-parts")?.optJSONArray(0) ?: return null
-        val year = parts.optInt(0, -1).takeIf { it > 0 } ?: return null
-        val month = parts.optInt(1, 1).coerceIn(1, 12)
-        val day = parts.optInt(2, 1).coerceIn(1, 31)
-        return runCatching { LocalDate.of(year, month, day).toString() }.getOrNull()
-    }
-
-    private fun JSONArray?.firstString(): String? = this?.optString(0)?.trim()?.takeIf(String::isNotBlank)
-
-    private fun JSONArray?.strings(): List<String> = buildList {
-        val array = this@strings ?: return@buildList
-        for (index in 0 until array.length()) array.optString(index).trim().takeIf(String::isNotBlank)?.let(::add)
-    }
-
-    private fun JSONArray?.authors(): List<String> = buildList {
-        val array = this@authors ?: return@buildList
-        for (index in 0 until array.length()) {
-            val author = array.optJSONObject(index) ?: continue
-            listOf(author.optString("given"), author.optString("family"))
-                .map(String::trim)
-                .filter(String::isNotBlank)
-                .joinToString(" ")
-                .takeIf(String::isNotBlank)
-                ?.let(::add)
-        }
-    }
-
-    private fun normalizeDoi(raw: String): String? = raw.trim().lowercase()
-        .removePrefix("https://doi.org/")
-        .removePrefix("doi:")
-        .takeIf { DOI.matches(it) }
-
     private fun String.hexToBytes(): ByteArray = chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
     private class RateLimitedException(val retryAfterMillis: Long?) : Exception()
@@ -253,7 +219,6 @@ class CrossrefSampleSourceService : Service() {
         const val PAPERREADER_PACKAGE = "dev.paperreader.app"
         const val CROSSREF = "https://api.crossref.org"
         const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
-        val DOI = Regex("10\\.\\d{4,9}/[-._;()/:a-z0-9]+")
         val SOURCE_DESCRIPTOR = SourceExtensionDescriptor(
             packageName = "dev.paperreader.extensions.sample.source",
             providerId = "crossref-sample",
